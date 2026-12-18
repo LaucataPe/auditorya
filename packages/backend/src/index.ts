@@ -70,6 +70,9 @@ app.onError((err, c) => {
 app.get('/health', (c) => c.json({ status: 'ok' }))
 
 app.route('/auth', authRoutes)
+// /superadmin va ANTES de los routers montados en '/': esos hacen use('*', authMiddleware),
+// que en Hono también captura /superadmin/* y respondía 401 sin la cookie de usuario normal.
+app.route('/superadmin', superadminRoutes)
 app.route('/politica', politicaRoutes)
 app.route('/firmas', firmasRoutes)
 app.route('/firmas', usuariosRoutes)
@@ -107,7 +110,6 @@ app.route('/', archivosRoutes)
 app.route('/', iaRoutes)
 // Modo agéntico — /auditorias/:id/agente/..., /propuestas/:id/decidir
 app.route('/', agenteRoutes)
-app.route('/superadmin', superadminRoutes)
 
 const port = Number(process.env.PORT ?? 3001)
 console.log(`Backend corriendo en http://localhost:${port}`)
