@@ -23,7 +23,7 @@ import {
 } from '../db/schema'
 import {
   esClaseBalance, AREAS_BASE_CLAVES, IMPUESTOS_CATALOGO, LECTURA_FORMULARIO,
-  etiquetaPeriodo, nombreObligacion,
+  compararConPresentada, etiquetaPeriodo, nombreObligacion,
   TIPO_HALLAZGO_LABEL, SEVERIDAD_HALLAZGO_LABEL,
 } from '@auditorya/types'
 import { authMiddleware } from '../middleware/auth'
@@ -632,6 +632,9 @@ const MAX_BORRADOR_BYTES = 10 * 1024 * 1024 // el archivo viaja en base64 al wor
 // POST /tributario/revisiones/:id/ia/leer-borrador — multipart: `archivo`
 // (PDF/imagen del borrador) + `guardarSoporte` ('1' para adjuntarlo como
 // declaración). Devuelve renglón → valor declarado; el frontend los aplica.
+// Con `presentada=1` (solo revisión firmada) lee la declaración PRESENTADA:
+// no toca las cifras selladas, la adjunta como soporte posterior a la firma y
+// devuelve en qué renglones difiere de lo revisado.
 app.post('/tributario/revisiones/:id/ia/leer-borrador', async (c) => {
   const user = c.get('user')
   const revisionId = c.req.param('id')
@@ -649,11 +652,18 @@ app.post('/tributario/revisiones/:id/ia/leer-borrador', async (c) => {
     .innerJoin(empresas, eq(obligacionesTributarias.empresaId, empresas.id))
     .where(and(eq(revisionesTributarias.id, revisionId), eq(empresas.firmaId, user.firmaId)))
   if (!row) return c.json({ error: { code: 'NOT_FOUND', message: 'Revisión no encontrada' } }, 404)
-  if (row.revision.estado === 'revisada') {
+  const body = await c.req.parseBody()
+  const presentada = body['presentada'] === '1'
+  if (row.revision.estado === 'revisada' && !presentada) {
     return c.json({ error: { code: 'REVISION_SELLADA', message: 'La revisión ya fue firmada' } }, 409)
   }
+  if (row.revision.estado !== 'revisada' && presentada) {
+    return c.json(
+      { error: { code: 'NO_FIRMADA', message: 'La declaración presentada se lee con la revisión firmada; antes, súbela como borrador' } },
+      409,
+    )
+  }
 
-  const body = await c.req.parseBody()
   const archivo = body['archivo']
   if (!(archivo instanceof File)) {
     return c.json({ error: { code: 'ARCHIVO_REQUERIDO', message: 'Adjunta el borrador en el campo "archivo"' } }, 400)
@@ -729,7 +739,7 @@ app.post('/tributario/revisiones/:id/ia/leer-borrador', async (c) => {
       .insert(adjuntosTributarios)
       .values({
         revisionId,
-        nombre: `Borrador ${nombreObligacion(row.obligacion)} ${periodo}`,
+        nombre: `${presentada ? 'Declaración presentada' : 'Borrador'} ${nombreObligacion(row.obligacion)} ${periodo}`,
         tipo: 'declaracion',
         archivoKey: key,
         archivoNombre: archivo.name,
@@ -742,8 +752,10 @@ app.post('/tributario/revisiones/:id/ia/leer-borrador', async (c) => {
     adjuntoId = adjunto.id
   }
 
+  const diferencias = presentada ? compararConPresentada(row.obligacion.tipo, row.revision.cifras, renglones) : undefined
+
   registrarEvento(user, {
-    accion: 'ia.leer_borrador_tributario',
+    accion: presentada ? 'ia.leer_declaracion_presentada' : 'ia.leer_borrador_tributario',
     entidad: 'revision_tributaria',
     entidadId: revisionId,
     empresaId: row.obligacion.empresaId,
@@ -759,10 +771,11 @@ app.post('/tributario/revisiones/:id/ia/leer-borrador', async (c) => {
       advertencias: advertencias.length,
       descuadres,
       forzarOcr: body['forzarOcr'] === '1',
+      ...(diferencias && { diferenciasConLoRevisado: diferencias.length }),
     },
   })
 
-  return c.json({ data: { renglones, advertencias, descuadres, adjuntoId, fuente } })
+  return c.json({ data: { renglones, advertencias, descuadres, adjuntoId, fuente, diferencias } })
 })
 
 export default app

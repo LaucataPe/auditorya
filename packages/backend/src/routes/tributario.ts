@@ -9,7 +9,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { Hono } from 'hono'
 import { zValidator } from '../lib/validacion'
 import { z } from 'zod'
-import { and, asc, eq, inArray } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNull } from 'drizzle-orm'
 import { db } from '../db/client'
 import {
   adjuntosTributarios,
@@ -161,6 +161,27 @@ app.get('/empresas/:id/tributario', async (c) => {
         .orderBy(asc(revisionesTributarias.periodo))
     : []
 
+  // Declaraciones subidas por revisión (para la alerta del consolidado). La
+  // presentada es la que se sube después de firmar: la de antes es el borrador
+  // y quedó en el snapshot.
+  const declaraciones = revisiones.length
+    ? await db
+        .select({ id: adjuntosTributarios.id, revisionId: adjuntosTributarios.revisionId })
+        .from(adjuntosTributarios)
+        .where(
+          and(
+            inArray(adjuntosTributarios.revisionId, revisiones.map((r) => r.id)),
+            eq(adjuntosTributarios.tipo, 'declaracion'),
+            isNull(adjuntosTributarios.hallazgoId),
+          ),
+        )
+    : []
+  const declaracionPresentada = (r: (typeof revisiones)[number]) => {
+    if (r.estado !== 'revisada') return false
+    const sellados = idsAdjuntosSellados(r.snapshot as Record<string, unknown> | null)
+    return declaraciones.some((a) => a.revisionId === r.id && !sellados.has(a.id))
+  }
+
   // Agrupadas por impuesto (en el orden en que se creó el primero de cada uno):
   // las reteICA de varios municipios quedan juntas, ordenadas por municipio.
   const primeraDeTipo = new Map<string, number>()
@@ -182,6 +203,7 @@ app.get('/empresas/:id/tributario', async (c) => {
       .map((r) => ({
         ...r,
         revisadoNombre: (r.revisadoPor && nombres.get(r.revisadoPor)) ?? null,
+        declaracionPresentada: declaracionPresentada(r),
         snapshot: undefined, // la matriz no necesita el snapshot completo
       })),
   }))

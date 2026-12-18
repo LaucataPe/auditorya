@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CalendarDays, Copy, Plus, Trash2 } from 'lucide-react'
 import {
@@ -31,6 +31,7 @@ import { Input } from '../../components/ui/Input'
 import { Select } from '../../components/ui/Select'
 import { Modal } from '../../components/ui/Modal'
 import { CampoFecha } from '../../components/ui/CampoFecha'
+import { ConsolidadoTributario } from '../../components/empresa/ConsolidadoTributario'
 
 type MatrizTributaria = {
   anio: number
@@ -78,6 +79,9 @@ export function EmpresaTributario() {
   // Obligación municipal creada antes de existir el campo municipio: se le asigna aquí.
   const [sinMunicipio, setSinMunicipio] = useState<ObligacionConRevisiones | null>(null)
   const [vencimientosDe, setVencimientosDe] = useState<ObligacionConRevisiones | null>(null)
+  // Estado de las revisiones por período, o el consolidado de cifras del año (en la URL para volver al mismo lugar).
+  const [searchParams, setSearchParams] = useSearchParams()
+  const vista = searchParams.get('vista') === 'consolidado' ? 'consolidado' : 'estado'
 
   const { data, isLoading } = useQuery<MatrizTributaria>({
     queryKey: ['tributario', empresaId, anio],
@@ -136,6 +140,23 @@ export function EmpresaTributario() {
           </p>
         </div>
         <div className="flex items-center gap-3 shrink-0">
+          {obligaciones.length > 0 && (
+            <div className="flex rounded-lg border border-indigo-200 bg-white p-0.5 text-xs">
+              {(['estado', 'consolidado'] as const).map((v) => (
+                <button
+                  key={v}
+                  onClick={() => setSearchParams(v === 'consolidado' ? { vista: v } : {}, { replace: true })}
+                  title={v === 'consolidado' ? 'Cifras declaradas de cada período y total del año, por impuesto' : 'Estado de la revisión de cada período'}
+                  className={cn(
+                    'rounded-md px-2.5 py-1 font-medium transition-colors',
+                    vista === v ? 'bg-indigo-600 text-white' : 'text-indigo-700 hover:bg-indigo-50',
+                  )}
+                >
+                  {v === 'estado' ? 'Estado' : 'Consolidado'}
+                </button>
+              ))}
+            </div>
+          )}
           <Select
             aria-label="Vigencia"
             value={String(anio)}
@@ -172,6 +193,8 @@ export function EmpresaTributario() {
             )}
           </div>
         </div>
+      ) : vista === 'consolidado' ? (
+        <ConsolidadoTributario key={anio} empresaId={empresaId!} anio={anio} obligaciones={obligaciones} />
       ) : (
         <div className="overflow-x-auto rounded-xl border border-gray-200 bg-white">
           <table className="w-full text-sm" style={{ minWidth: 980 }}>
@@ -294,7 +317,7 @@ export function EmpresaTributario() {
       )}
 
       {/* Convenciones */}
-      {obligaciones.length > 0 && (
+      {obligaciones.length > 0 && vista === 'estado' && (
         <div className="flex flex-wrap items-center gap-4 text-xs text-gray-500">
           <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-sm border border-gray-200 bg-gray-50" /> Pendiente</span>
           <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-sm border border-amber-200 bg-amber-50" /> En revisión</span>

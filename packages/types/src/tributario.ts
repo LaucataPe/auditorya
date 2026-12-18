@@ -1323,6 +1323,8 @@ export type RevisionTributaria = {
   revisadoNombre: string | null
   revisadoAt: string | null
   createdAt: string
+  /** Solo en la matriz de la vigencia: firmada y con la declaración presentada subida (después de la firma). */
+  declaracionPresentada?: boolean
 }
 
 // ─── Adjuntos (soportes) ─────────────────────────────────────────────────────

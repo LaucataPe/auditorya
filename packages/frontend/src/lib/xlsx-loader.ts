@@ -68,3 +68,13 @@ export async function leerExcelAFilas(file: File): Promise<string[][]> {
     .map((r) => (Array.isArray(r) ? r.map((c) => (c == null ? '' : String(c))) : []))
     .filter((r) => r.some((c) => c.trim().length > 0))
 }
+
+/** Descarga una matriz de celdas como .xlsx de una hoja (vacío = celda en blanco). */
+export async function descargarExcel(archivo: string, hoja: string, filas: (string | number | null)[][]): Promise<void> {
+  const XLSX = await cargarSheetJs()
+  const ws = XLSX.utils.aoa_to_sheet(filas.map((f) => f.map((c) => c ?? '')))
+  const wb = XLSX.utils.book_new()
+  // Excel limita el nombre de la hoja a 31 caracteres y prohíbe : \ / ? * [ ]
+  XLSX.utils.book_append_sheet(wb, ws, hoja.replace(/[:\\/?*[\]]/g, ' ').slice(0, 31))
+  XLSX.writeFile(wb, archivo)
+}
