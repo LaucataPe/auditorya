@@ -1,11 +1,14 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Building2, ChevronDown, ChevronUp, Plus, Users } from 'lucide-react'
+import type { ColumnDef } from '@tanstack/react-table'
+import { Briefcase, Building2, ChevronDown, ChevronRight, FileText, Plus, Sparkles, Users } from 'lucide-react'
 import { api } from '../../lib/api'
 import { Modal } from '../../components/ui/Modal'
 import { Input } from '../../components/ui/Input'
 import { Button } from '../../components/ui/Button'
+import { DataTable } from '../../components/ui/DataTable'
 import { cn } from '../../lib/cn'
+import { Actividad, UsuariosTabla, type UsuarioMetricas } from '../../components/superadmin/UsuariosTabla'
 
 type FirmaRow = {
   id: string
@@ -13,24 +16,40 @@ type FirmaRow = {
   nit: string
   ciudad: string
   createdAt: string
-  totalUsuarios: number
   agenteHabilitado: boolean
+  totalUsuarios: number
+  totalEmpresas: number
+  totalEncargos: number
+  encargosActivos: number
+  totalPapeles: number
+  ultimaActividad: string | null
+  iaCosto30d: number
 }
 
-type UsuarioRow = {
-  id: string
-  nombre: string
-  email: string
-  rol: string
-  createdAt: string
+type Resumen = {
+  firmas: number
+  firmasActivas30d: number
+  firmasNuevas30d: number
+  usuarios: number
+  usuariosActivos30d: number
+  empresas: number
+  encargos: number
+  encargosNuevos30d: number
+  encargosPorEstado: { planificacion: number; ejecucion: number; revision: number; finalizada: number }
+  encargosPorServicio: { revisoria_fiscal: number; auditoria_interna: number }
+  papeles: number
+  iaLlamadas30d: number
+  iaCosto30d: number
 }
 
-const ROL_BADGE: Record<string, string> = {
-  socio: 'bg-indigo-50 text-indigo-700',
-  gerente: 'bg-violet-50 text-violet-700',
-  senior: 'bg-amber-50 text-amber-700',
-  asistente: 'bg-gray-100 text-gray-600',
-}
+const ESTADOS: { clave: keyof Resumen['encargosPorEstado']; label: string; color: string }[] = [
+  { clave: 'planificacion', label: 'Planificación', color: 'bg-sky-500' },
+  { clave: 'ejecucion', label: 'Ejecución', color: 'bg-indigo-500' },
+  { clave: 'revision', label: 'Revisión', color: 'bg-amber-500' },
+  { clave: 'finalizada', label: 'Finalizada', color: 'bg-emerald-500' },
+]
+
+const usd = (n: number) => `US$ ${n.toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 
 export function SuperadminFirmas() {
   const [modalOpen, setModalOpen] = useState(false)
@@ -42,9 +61,14 @@ export function SuperadminFirmas() {
     queryFn: () => api.get<FirmaRow[]>('/superadmin/firmas'),
   })
 
-  const { data: usuarios = [] } = useQuery<UsuarioRow[]>({
+  const { data: resumen } = useQuery<Resumen>({
+    queryKey: ['superadmin', 'resumen'],
+    queryFn: () => api.get<Resumen>('/superadmin/resumen'),
+  })
+
+  const { data: usuarios, isLoading: cargandoUsuarios } = useQuery<UsuarioMetricas[]>({
     queryKey: ['superadmin', 'firmas', expandedId, 'usuarios'],
-    queryFn: () => api.get<UsuarioRow[]>(`/superadmin/firmas/${expandedId}/usuarios`),
+    queryFn: () => api.get<UsuarioMetricas[]>(`/superadmin/firmas/${expandedId}/usuarios`),
     enabled: !!expandedId,
   })
 
@@ -52,7 +76,7 @@ export function SuperadminFirmas() {
     mutationFn: (body: { firma: object; usuario: object }) =>
       api.post('/superadmin/firmas', body),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['superadmin', 'firmas'] })
+      queryClient.invalidateQueries({ queryKey: ['superadmin'] })
       setModalOpen(false)
     },
   })
@@ -63,9 +87,96 @@ export function SuperadminFirmas() {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['superadmin', 'firmas'] }),
   })
 
-  function toggleExpand(id: string) {
-    setExpandedId(expandedId === id ? null : id)
-  }
+  const columnas = useMemo<ColumnDef<FirmaRow>[]>(() => [
+    {
+      id: 'expandir',
+      header: '',
+      enableSorting: false,
+      cell: ({ row }) => (
+        <button
+          onClick={() => setExpandedId((id) => (id === row.original.id ? null : row.original.id))}
+          className="p-1 rounded text-gray-400 hover:text-gray-700 hover:bg-gray-100"
+          aria-label={`Ver usuarios de ${row.original.nombre}`}
+        >
+          {expandedId === row.original.id ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+        </button>
+      ),
+    },
+    {
+      accessorKey: 'nombre',
+      header: 'Firma',
+      cell: ({ row }) => (
+        <div className="min-w-0">
+          <p className="font-semibold text-gray-900 truncate">{row.original.nombre}</p>
+          <p className="text-[11px] text-gray-400">NIT {row.original.nit} · {row.original.ciudad}</p>
+        </div>
+      ),
+    },
+    { accessorKey: 'totalUsuarios', header: 'Usuarios', meta: { align: 'right', className: 'tabular-nums' } },
+    { accessorKey: 'totalEmpresas', header: 'Clientes', meta: { align: 'right', className: 'tabular-nums' } },
+    {
+      accessorKey: 'totalEncargos',
+      header: 'Encargos',
+      meta: { align: 'right', className: 'tabular-nums' },
+      cell: ({ row }) => (
+        <span>
+          {row.original.totalEncargos}
+          {row.original.encargosActivos > 0 && (
+            <span className="ml-1 text-[11px] text-indigo-600">({row.original.encargosActivos} activos)</span>
+          )}
+        </span>
+      ),
+    },
+    { accessorKey: 'totalPapeles', header: 'Papeles', meta: { align: 'right', className: 'tabular-nums' } },
+    {
+      accessorKey: 'iaCosto30d',
+      header: 'IA 30 d',
+      meta: { align: 'right', className: 'tabular-nums' },
+      cell: ({ getValue }) => {
+        const v = getValue<number>()
+        return v > 0 ? usd(v) : <span className="text-gray-300">—</span>
+      },
+    },
+    {
+      id: 'ultimaActividad',
+      header: 'Última actividad',
+      accessorFn: (f) => f.ultimaActividad ?? '',
+      cell: ({ row }) => <Actividad fecha={row.original.ultimaActividad} />,
+    },
+    {
+      accessorKey: 'agenteHabilitado',
+      header: 'Agente',
+      meta: { align: 'center' },
+      cell: ({ row }) => {
+        const f = row.original
+        return (
+          <button
+            role="switch"
+            aria-checked={f.agenteHabilitado}
+            aria-label={`Modo agéntico para ${f.nombre}`}
+            onClick={() => agenteMutation.mutate({ id: f.id, habilitado: !f.agenteHabilitado })}
+            className={cn(
+              'text-[11px] font-medium px-2 py-0.5 rounded-full border transition-colors whitespace-nowrap',
+              f.agenteHabilitado
+                ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                : 'bg-gray-50 text-gray-500 border-gray-200 hover:bg-gray-100',
+            )}
+          >
+            {f.agenteHabilitado ? 'Habilitado' : 'Apagado'}
+          </button>
+        )
+      },
+    },
+    {
+      accessorKey: 'createdAt',
+      header: 'Alta',
+      cell: ({ getValue }) => (
+        <span className="text-gray-500">{new Date(getValue<string>()).toLocaleDateString('es-CO')}</span>
+      ),
+    },
+  ], [expandedId, agenteMutation])
+
+  const totalEncargos = resumen?.encargos ?? 0
 
   return (
     <div className="p-8 space-y-6">
@@ -73,9 +184,7 @@ export function SuperadminFirmas() {
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold text-gray-900">Firmas registradas</h1>
-          <p className="text-sm text-gray-500 mt-1">
-            {firmas.length} firma{firmas.length !== 1 ? 's' : ''} en el sistema
-          </p>
+          <p className="text-sm text-gray-500 mt-1">Uso del sistema por firma auditora</p>
         </div>
         <Button className="gap-2" onClick={() => setModalOpen(true)}>
           <Plus size={15} /> Nueva firma
@@ -83,116 +192,73 @@ export function SuperadminFirmas() {
       </div>
 
       {/* Stats */}
-      <div className="grid grid-cols-3 gap-4">
-        {[
-          { label: 'Firmas totales', value: firmas.length, icon: Building2, color: 'text-violet-600 bg-violet-50' },
-          { label: 'Usuarios totales', value: firmas.reduce((s, f) => s + f.totalUsuarios, 0), icon: Users, color: 'text-indigo-600 bg-indigo-50' },
-          { label: 'Promedio usuarios/firma', value: firmas.length ? (firmas.reduce((s, f) => s + f.totalUsuarios, 0) / firmas.length).toFixed(1) : 0, icon: Users, color: 'text-emerald-600 bg-emerald-50' },
-        ].map((s) => {
-          const Icon = s.icon
-          return (
-            <div key={s.label} className="bg-white rounded-xl border border-gray-100 shadow-sm p-5">
-              <div className={cn('inline-flex p-2 rounded-lg mb-3', s.color)}>
-                <Icon size={16} />
-              </div>
-              <p className="text-2xl font-bold text-gray-900">{s.value}</p>
-              <p className="text-xs text-gray-500 mt-0.5">{s.label}</p>
-            </div>
-          )
-        })}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
+        <Stat icon={Building2} color="text-violet-600 bg-violet-50" label="Firmas"
+          value={resumen?.firmas ?? '—'}
+          detalle={resumen && `${resumen.firmasActivas30d} con actividad en 30 días`} />
+        <Stat icon={Users} color="text-indigo-600 bg-indigo-50" label="Usuarios"
+          value={resumen?.usuarios ?? '—'}
+          detalle={resumen && `${resumen.usuariosActivos30d} activos en 30 días`} />
+        <Stat icon={Briefcase} color="text-sky-600 bg-sky-50" label="Clientes"
+          value={resumen?.empresas ?? '—'}
+          detalle={resumen && resumen.firmas > 0 && `${(resumen.empresas / resumen.firmas).toFixed(1)} por firma`} />
+        <Stat icon={FileText} color="text-emerald-600 bg-emerald-50" label="Encargos"
+          value={resumen?.encargos ?? '—'}
+          detalle={resumen && `${resumen.encargosNuevos30d} nuevos en 30 días · ${resumen.papeles} papeles`} />
+        <Stat icon={Sparkles} color="text-amber-600 bg-amber-50" label="IA (30 días)"
+          value={resumen ? usd(resumen.iaCosto30d) : '—'}
+          detalle={resumen && `${resumen.iaLlamadas30d} llamadas`} />
       </div>
+
+      {/* Encargos por estado */}
+      {resumen && totalEncargos > 0 && (
+        <div className="bg-white rounded-xl border border-gray-100 shadow-sm p-5 space-y-3">
+          <div className="flex items-baseline justify-between">
+            <p className="text-sm font-semibold text-gray-800">Encargos por estado</p>
+            <p className="text-xs text-gray-400">
+              {resumen.encargosPorServicio.revisoria_fiscal} revisoría fiscal · {resumen.encargosPorServicio.auditoria_interna} auditoría interna
+            </p>
+          </div>
+          <div className="flex h-2.5 rounded-full overflow-hidden bg-gray-100">
+            {ESTADOS.map((e) => {
+              const n = resumen.encargosPorEstado[e.clave]
+              return n > 0 ? (
+                <div key={e.clave} className={e.color} style={{ width: `${(n / totalEncargos) * 100}%` }} title={`${e.label}: ${n}`} />
+              ) : null
+            })}
+          </div>
+          <div className="flex flex-wrap gap-x-5 gap-y-1">
+            {ESTADOS.map((e) => (
+              <span key={e.clave} className="inline-flex items-center gap-1.5 text-xs text-gray-600">
+                <span className={cn('h-2 w-2 rounded-full', e.color)} />
+                {e.label} <span className="font-semibold tabular-nums text-gray-900">{resumen.encargosPorEstado[e.clave]}</span>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Lista */}
       {isLoading ? (
         <div className="flex justify-center py-12">
           <div className="h-6 w-6 animate-spin rounded-full border-2 border-indigo-600 border-t-transparent" />
         </div>
-      ) : firmas.length === 0 ? (
-        <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-gray-200 bg-white py-16 text-center">
-          <Building2 size={36} className="text-gray-300 mb-3" />
-          <p className="text-sm text-gray-400">No hay firmas registradas aún.</p>
-        </div>
       ) : (
-        <div className="space-y-2">
-          {firmas.map((firma) => {
-            const isExpanded = expandedId === firma.id
-            const firmUsuarios = isExpanded ? usuarios : []
-
-            return (
-              <div key={firma.id} className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
-                {/* Row */}
-                <button
-                  className="w-full flex items-center gap-4 px-5 py-4 text-left hover:bg-gray-50 transition-colors"
-                  onClick={() => toggleExpand(firma.id)}
-                >
-                  <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-violet-100 text-violet-700 font-bold text-sm shrink-0">
-                    {firma.nombre.charAt(0)}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <p className="font-semibold text-gray-900 truncate">{firma.nombre}</p>
-                    <p className="text-xs text-gray-400">NIT {firma.nit} · {firma.ciudad}</p>
-                  </div>
-                  <div className="flex items-center gap-4 shrink-0">
-                    <span
-                      role="switch"
-                      aria-checked={firma.agenteHabilitado}
-                      aria-label={`Modo agéntico para ${firma.nombre}`}
-                      tabIndex={0}
-                      onClick={(e) => { e.stopPropagation(); agenteMutation.mutate({ id: firma.id, habilitado: !firma.agenteHabilitado }) }}
-                      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); agenteMutation.mutate({ id: firma.id, habilitado: !firma.agenteHabilitado }) } }}
-                      className={cn(
-                        'text-xs font-medium px-2.5 py-1 rounded-full border transition-colors cursor-pointer select-none',
-                        firma.agenteHabilitado
-                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
-                          : 'bg-gray-50 text-gray-500 border-gray-200 hover:bg-gray-100',
-                      )}
-                    >
-                      {firma.agenteHabilitado ? 'Agente habilitado' : 'Agente apagado'}
-                    </span>
-                    <div className="text-right">
-                      <p className="text-sm font-semibold text-gray-900">{firma.totalUsuarios}</p>
-                      <p className="text-xs text-gray-400">usuarios</p>
-                    </div>
-                    <p className="text-xs text-gray-400">
-                      {new Date(firma.createdAt).toLocaleDateString('es-CO')}
-                    </p>
-                    {isExpanded ? (
-                      <ChevronUp size={16} className="text-gray-400" />
-                    ) : (
-                      <ChevronDown size={16} className="text-gray-400" />
-                    )}
-                  </div>
-                </button>
-
-                {/* Expanded usuarios */}
-                {isExpanded && (
-                  <div className="border-t border-gray-100 bg-gray-50/50">
-                    {firmUsuarios.length === 0 ? (
-                      <p className="text-sm text-gray-400 px-5 py-4">Cargando usuarios...</p>
-                    ) : (
-                      <div className="divide-y divide-gray-100">
-                        {firmUsuarios.map((u) => (
-                          <div key={u.id} className="flex items-center gap-3 px-5 py-3">
-                            <div className="flex h-7 w-7 items-center justify-center rounded-full bg-indigo-100 text-indigo-700 text-xs font-semibold shrink-0">
-                              {u.nombre.charAt(0)}
-                            </div>
-                            <div className="flex-1 min-w-0">
-                              <p className="text-sm font-medium text-gray-900">{u.nombre}</p>
-                              <p className="text-xs text-gray-400">{u.email}</p>
-                            </div>
-                            <span className={cn('text-xs font-medium px-2 py-0.5 rounded-full capitalize', ROL_BADGE[u.rol] ?? 'bg-gray-100 text-gray-600')}>
-                              {u.rol}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
+        <DataTable
+          columns={columnas}
+          data={firmas}
+          searchPlaceholder="Buscar firma, NIT o ciudad…"
+          emptyMessage="No hay firmas registradas aún."
+          minWidth={960}
+          pageSize={20}
+          subRow={(f) =>
+            f.id !== expandedId ? null : cargandoUsuarios || !usuarios ? (
+              <p className="text-xs text-gray-400 py-1">Cargando usuarios…</p>
+            ) : (
+              <UsuariosTabla usuarios={usuarios} mostrarFirma={false} />
             )
-          })}
-        </div>
+          }
+        />
       )}
 
       <NuevaFirmaModal
@@ -202,6 +268,27 @@ export function SuperadminFirmas() {
         loading={createMutation.isPending}
         error={createMutation.error instanceof Error ? createMutation.error.message : null}
       />
+    </div>
+  )
+}
+
+function Stat({
+  icon: Icon, color, label, value, detalle,
+}: {
+  icon: typeof Users
+  color: string
+  label: string
+  value: string | number
+  detalle?: string | false | null
+}) {
+  return (
+    <div className="bg-white rounded-xl border border-gray-100 shadow-sm p-5">
+      <div className={cn('inline-flex p-2 rounded-lg mb-3', color)}>
+        <Icon size={16} />
+      </div>
+      <p className="text-2xl font-bold text-gray-900 tabular-nums">{value}</p>
+      <p className="text-xs text-gray-500 mt-0.5">{label}</p>
+      {detalle && <p className="text-[11px] text-gray-400 mt-1">{detalle}</p>}
     </div>
   )
 }

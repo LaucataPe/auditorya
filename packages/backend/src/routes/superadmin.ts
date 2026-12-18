@@ -78,7 +78,77 @@ app.post('/logout', (c) => {
 
 // — Rutas protegidas (middleware aplicado ruta a ruta para garantizar cobertura) —
 
-// GET /superadmin/firmas — lista todas las firmas con conteo de usuarios y empresas
+// ─── Métricas de uso ─────────────────────────────────────────────────────────
+// "Clientes" = empresas de la firma; "encargos" = auditorías; "activos" = no finalizados.
+// "Última actividad" sale de la pista de auditoría (eventos): solo registra mutaciones,
+// no inicios de sesión. Subconsultas correlacionadas: el volumen del panel es pequeño.
+
+// GET /superadmin/resumen — totales globales del sistema
+app.get('/resumen', superadminMiddleware, async (c) => {
+  const r = await db.execute<{
+    firmas: number
+    firmas_activas_30d: number
+    firmas_nuevas_30d: number
+    usuarios: number
+    usuarios_activos_30d: number
+    empresas: number
+    encargos: number
+    encargos_planificacion: number
+    encargos_ejecucion: number
+    encargos_revision: number
+    encargos_finalizada: number
+    encargos_revisoria: number
+    encargos_interna: number
+    encargos_nuevos_30d: number
+    papeles: number
+    ia_llamadas_30d: number
+    ia_costo_30d: string
+  }>(sql`
+    select
+      (select count(*) from firmas)::int as firmas,
+      (select count(distinct firma_id) from eventos where created_at > now() - interval '30 days')::int as firmas_activas_30d,
+      (select count(*) from firmas where created_at > now() - interval '30 days')::int as firmas_nuevas_30d,
+      (select count(*) from usuarios)::int as usuarios,
+      (select count(distinct usuario_id) from eventos where created_at > now() - interval '30 days')::int as usuarios_activos_30d,
+      (select count(*) from empresas)::int as empresas,
+      (select count(*) from auditorias)::int as encargos,
+      (select count(*) from auditorias where estado = 'planificacion')::int as encargos_planificacion,
+      (select count(*) from auditorias where estado = 'ejecucion')::int as encargos_ejecucion,
+      (select count(*) from auditorias where estado = 'revision')::int as encargos_revision,
+      (select count(*) from auditorias where estado = 'finalizada')::int as encargos_finalizada,
+      (select count(*) from auditorias where tipo_servicio = 'revisoria_fiscal')::int as encargos_revisoria,
+      (select count(*) from auditorias where tipo_servicio = 'auditoria_interna')::int as encargos_interna,
+      (select count(*) from auditorias where created_at > now() - interval '30 days')::int as encargos_nuevos_30d,
+      (select count(*) from papeles_trabajo)::int as papeles,
+      (select count(*) from llm_llamadas where created_at > now() - interval '30 days')::int as ia_llamadas_30d,
+      (select coalesce(sum(costo_usd), 0) from llm_llamadas where created_at > now() - interval '30 days')::text as ia_costo_30d
+  `)
+  const f = r.rows[0]
+  return c.json({
+    data: {
+      firmas: f.firmas,
+      firmasActivas30d: f.firmas_activas_30d,
+      firmasNuevas30d: f.firmas_nuevas_30d,
+      usuarios: f.usuarios,
+      usuariosActivos30d: f.usuarios_activos_30d,
+      empresas: f.empresas,
+      encargos: f.encargos,
+      encargosNuevos30d: f.encargos_nuevos_30d,
+      encargosPorEstado: {
+        planificacion: f.encargos_planificacion,
+        ejecucion: f.encargos_ejecucion,
+        revision: f.encargos_revision,
+        finalizada: f.encargos_finalizada,
+      },
+      encargosPorServicio: { revisoria_fiscal: f.encargos_revisoria, auditoria_interna: f.encargos_interna },
+      papeles: f.papeles,
+      iaLlamadas30d: f.ia_llamadas_30d,
+      iaCosto30d: Number(f.ia_costo_30d),
+    },
+  })
+})
+
+// GET /superadmin/firmas — lista todas las firmas con sus métricas de uso
 app.get('/firmas', superadminMiddleware, async (c) => {
   const lista = await db
     .select({
@@ -89,6 +159,12 @@ app.get('/firmas', superadminMiddleware, async (c) => {
       agenteHabilitado: firmas.agenteHabilitado,
       createdAt: firmas.createdAt,
       totalUsuarios: sql<number>`(select count(*) from usuarios where usuarios.firma_id = firmas.id)::int`,
+      totalEmpresas: sql<number>`(select count(*) from empresas where empresas.firma_id = firmas.id)::int`,
+      totalEncargos: sql<number>`(select count(*) from auditorias a join empresas e on e.id = a.empresa_id where e.firma_id = firmas.id)::int`,
+      encargosActivos: sql<number>`(select count(*) from auditorias a join empresas e on e.id = a.empresa_id where e.firma_id = firmas.id and a.estado <> 'finalizada')::int`,
+      totalPapeles: sql<number>`(select count(*) from papeles_trabajo p join auditorias a on a.id = p.auditoria_id join empresas e on e.id = a.empresa_id where e.firma_id = firmas.id)::int`,
+      ultimaActividad: sql<string | null>`(select to_char(max(created_at), 'YYYY-MM-DD"T"HH24:MI:SS"Z"') from eventos where eventos.firma_id = firmas.id)`,
+      iaCosto30d: sql<number>`(select coalesce(sum(costo_usd), 0) from llm_llamadas l where l.firma_id = firmas.id and l.created_at > now() - interval '30 days')::float8`,
     })
     .from(firmas)
     .orderBy(firmas.createdAt)
@@ -152,14 +228,40 @@ app.patch(
   },
 )
 
+/** Usuarios con sus métricas; `firmaId` opcional para filtrar una firma. */
+async function usuariosConMetricas(firmaId?: string) {
+  return db
+    .select({
+      id: usuarios.id,
+      firmaId: usuarios.firmaId,
+      firmaNombre: firmas.nombre,
+      nombre: usuarios.nombre,
+      email: usuarios.email,
+      rol: usuarios.rol,
+      createdAt: usuarios.createdAt,
+      // Clientes y encargos donde el usuario es el socio responsable.
+      encargosComoSocio: sql<number>`(select count(*) from auditorias a where a.socio_id = usuarios.id)::int`,
+      encargosActivos: sql<number>`(select count(*) from auditorias a where a.socio_id = usuarios.id and a.estado <> 'finalizada')::int`,
+      clientes: sql<number>`(select count(distinct a.empresa_id) from auditorias a where a.socio_id = usuarios.id)::int`,
+      // Papeles de trabajo que tiene asignados como preparador.
+      papelesAsignados: sql<number>`(select count(*) from papeles_trabajo p where p.asignado_a = usuarios.id)::int`,
+      acciones30d: sql<number>`(select count(*) from eventos ev where ev.usuario_id = usuarios.id and ev.created_at > now() - interval '30 days')::int`,
+      ultimaActividad: sql<string | null>`(select to_char(max(created_at), 'YYYY-MM-DD"T"HH24:MI:SS"Z"') from eventos ev where ev.usuario_id = usuarios.id)`,
+    })
+    .from(usuarios)
+    .innerJoin(firmas, eq(firmas.id, usuarios.firmaId))
+    .where(firmaId ? eq(usuarios.firmaId, firmaId) : undefined)
+    .orderBy(asc(firmas.nombre), asc(usuarios.nombre))
+}
+
+// GET /superadmin/usuarios — todos los usuarios del sistema con métricas
+app.get('/usuarios', superadminMiddleware, async (c) => {
+  return c.json({ data: await usuariosConMetricas() })
+})
+
 // GET /superadmin/firmas/:id/usuarios
 app.get('/firmas/:id/usuarios', superadminMiddleware, async (c) => {
-  const firmaId = c.req.param('id')
-  const miembros = await db
-    .select({ id: usuarios.id, nombre: usuarios.nombre, email: usuarios.email, rol: usuarios.rol, createdAt: usuarios.createdAt })
-    .from(usuarios)
-    .where(eq(usuarios.firmaId, firmaId))
-  return c.json({ data: miembros })
+  return c.json({ data: await usuariosConMetricas(c.req.param('id')) })
 })
 
 // ─────────────────────────────────────────────────────────────────────────────
